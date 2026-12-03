@@ -332,6 +332,40 @@ def insert_sentinel(conn: sqlite3.Connection, run_id: int, result: Dict[str, Any
     )
 
 
+def insert_input_check(conn: sqlite3.Connection, run_id: int, result: Dict[str, Any]) -> None:
+    """ocl_sentinel -c 1|2|3 only: input integrity check (A/B overwritten during
+    the kernel). Own table, created on first use: databases of runs without
+    -c are never modified, and `DROP TABLE InputCheck` undoes everything."""
+    inp = result.get("input")
+    if not isinstance(inp, dict) or not inp.get("check"):
+        return
+    conn.execute("CREATE TABLE IF NOT EXISTS InputCheck(run_id INTEGER PRIMARY KEY, "
+                 "mode INT, alarm INT, bad_a INT, bad_b INT, bad_fix INT, elements INT, "
+                 "unknown_location INT, reloads INT, bad_after INT)")
+    b = lambda v: None if v is None else int(bool(v))
+    conn.execute(
+        "INSERT INTO InputCheck (run_id, mode, alarm, bad_a, bad_b, bad_fix, elements, "
+        "unknown_location, reloads, bad_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (run_id, inp.get("check"), b(inp.get("alarm")), inp.get("bad_a"), inp.get("bad_b"),
+         inp.get("bad_fix"), inp.get("elements"), b(inp.get("unknown_location")),
+         inp.get("reloads"), inp.get("bad_after")))
+
+
+def insert_divergence(conn: sqlite3.Connection, run_id: int, result: Dict[str, Any]) -> None:
+    """ocl_sentinel -D 1|2|3 only: divergent kernel. Own table, created on first
+    use (databases of runs without -D are never modified)."""
+    d = result.get("divergence")
+    if not isinstance(d, dict) or not d.get("mode"):
+        return
+    conn.execute("CREATE TABLE IF NOT EXISTS Divergence(run_id INTEGER PRIMARY KEY, "
+                 "mode INT, per_path INT, bad_branch INT, branch_real_bad INT, div_path_b INT)")
+    conn.execute(
+        "INSERT INTO Divergence (run_id, mode, per_path, bad_branch, branch_real_bad, div_path_b) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (run_id, d.get("mode"), d.get("per_path"), d.get("bad_branch"),
+         d.get("branch_real_bad"), d.get("div_path_b")))
+
+
 def insert_crash(conn: sqlite3.Connection, run_id: int, result: Dict[str, Any], save_log: bool) -> None:
     message = result.get("message")
     conn.execute(
@@ -403,6 +437,8 @@ def main():
     elif result["status"] in ("crash", "timeout"):
         insert_crash(conn, run_id, result, args.save_crash_log)
     insert_sentinel(conn, run_id, result)
+    insert_input_check(conn, run_id, result)
+    insert_divergence(conn, run_id, result)
 
     conn.commit()
     conn.close()

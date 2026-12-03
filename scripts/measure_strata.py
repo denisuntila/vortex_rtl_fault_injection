@@ -40,6 +40,31 @@ KERNELS = {
     "v1r": ("./ocl_sentinel -e 1 -n16 -m16 -k16", 70098),
     # tiered recovery (-p 1): POISON elements / flagged warps / whole kernel if a slot is missing
     "v1r2": ("./ocl_sentinel -e 1 -p 1 -n16 -m16 -k16", 70098),
+    # v1r2 + input integrity check (-c 1: host reads A/B back, reloads them
+    # before the relaunch). Same binary and timing as v1 (golden 70198).
+    "v1r2c1": ("./ocl_sentinel -e 1 -p 1 -c 1 -n16 -m16 -k16", 70098),
+    # divergent kernel sgemm_div (-D), tiered recovery as v1r2:
+    #   d3   branch present, never divergent (control)        golden 75356
+    #   d1s1 divergence inside every warp, sentinel on path A  golden 98724
+    #   d1s2 divergence inside every warp, sentinel per path   golden 109046
+    #   d2s1 divergence between warps                          golden 75552
+    "d3": ("./ocl_sentinel -e 1 -p 1 -D 3 -n16 -m16 -k16", 75256),
+    "d1s1": ("./ocl_sentinel -e 1 -p 1 -D 1 -n16 -m16 -k16", 98624),
+    "d1s2": ("./ocl_sentinel -e 1 -p 1 -D 1 -S 2 -n16 -m16 -k16", 108946),
+    "d2s1": ("./ocl_sentinel -e 1 -p 1 -D 2 -n16 -m16 -k16", 75452),
+    # real divergent kernel: one BFS_1 step (Rodinia), 256 nodes, level 3
+    # (frontier 122/256), original kernel, no sentinel. golden 97886
+    "bfs": ("./ocl_bfs", 97786),
+    # BFS_1 with a sentinel lane per warp (304 work-items, 38 warps):
+    #   bfs_f6   fixed sentinel, degree 6, original kernel          golden 111380
+    #   bfs_sh   shadow sentinel (warp votes), BFS_1_shadow         golden 123642
+    #   bfs_f12  fixed sentinel, degree 12 (worst-case path)        golden 135952
+    "bfs_f6": ("./ocl_bfs -s 1 -D 6", 111280),
+    "bfs_sh": ("./ocl_bfs -s 2", 123542),
+    "bfs_f12": ("./ocl_bfs -s 1", 135852),
+    # BFS_1 with device-only control-flow checks (ballot vs tmask, per-lane
+    # progress), no sentinel, 256 work-items                     golden 142312
+    "bfs_mc": ("./ocl_bfs -s 3", 142212),
 }
 ENV_COMMON = ('LD_LIBRARY_PATH=/root/tools/pocl/lib:/workspace/build/runtime:/root/tools/llvm-vortex/lib: '
               'POCL_VORTEX_XLEN=32 LLVM_PREFIX=/root/tools/llvm-vortex '
