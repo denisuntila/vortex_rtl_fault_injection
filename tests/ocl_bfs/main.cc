@@ -33,12 +33,21 @@
 //      done flags and loop counter). Each lane writes ERR[tid] (0 = ok); a slot
 //      never written means the lane stayed off. JSON "sentinel": bad_tmask =
 //      lanes with ERR = 1, missing = slots never written, bad_value = others.
+//   4  SHADOW sentinel + per-lane HEARTBEAT, kernel BFS_1_shb
+//      (kernel_bfs_shb.cl): -s 2 plus ERR[tid] = 0 written by every lane at the
+//      end of the kernel. JSON "sentinel": the shadow checks, as -s 2; JSON
+//      "heartbeat": {slots, unwritten (lane never reached the end), other (slot
+//      overwritten)}; "sentinel_alarm" = either of the two.
+//   5  as 4, kernel BFS_1_shm (kernel_bfs_shm.cl): every lane also checks at
+//      entry and at the end that the thread mask equals the EXPECTED mask,
+//      computed from the indices (not read from the hardware), and writes the
+//      result in ERR[tid] (1 = check failed). JSON "heartbeat" adds "flagged".
 // Sentinel checks (JSON "sentinel"), per warp: bad_tmask = sentinel frontier
 // flag in the wrong state; missing = expected target not written; bad_value =
 // target written with a wrong cost, or written when not expected, or the
 // sentinel's own cost/visited changed.
 //
-//   ./ocl_bfs [-n nodes] [-d max_degree] [-l level] [-s 0|1|2] [-D degree] [-v]
+//   ./ocl_bfs [-n nodes] [-d max_degree] [-l level] [-s 0..5] [-D degree] [-v]
 
 #include "fi_harness.h"
 
@@ -48,6 +57,10 @@
 #define SHADOW_KERNEL_FILE "kernel_bfs_shadow.cl"
 #define MCHK_KERNEL_NAME "BFS_1_mchk"
 #define MCHK_KERNEL_FILE "kernel_bfs_mchk.cl"
+#define SHB_KERNEL_NAME "BFS_1_shb"
+#define SHB_KERNEL_FILE "kernel_bfs_shb.cl"
+#define SHM_KERNEL_NAME "BFS_1_shm"
+#define SHM_KERNEL_FILE "kernel_bfs_shm.cl"
 
 typedef struct { int starting; int no_of_edges; } Node;   // same layout as the kernel
 
@@ -95,8 +108,9 @@ static void parse_args(int argc, char** argv) {
     }
   }
   if (sdeg < 0) sdeg = max_deg;
-  if (n_nodes < 2 || max_deg < 1 || smode < 0 || smode > 3 || sdeg < 1 || (smode == 2 && sdeg != max_deg)) {
-    output_crash_json(nullptr, -1, "need -n >= 2, -d >= 1, -s 0..3, -D >= 1 (-s 2 uses -D = max degree)");
+  if (n_nodes < 2 || max_deg < 1 || smode < 0 || smode > 5 || sdeg < 1 ||
+      ((smode == 2 || smode >= 4) && sdeg != max_deg)) {
+    output_crash_json(nullptr, -1, "need -n >= 2, -d >= 1, -s 0..5, -D >= 1 (-s 2, 4, 5 use -D = max degree)");
     exit(-1);
   }
 }
@@ -179,7 +193,9 @@ int main(int argc, char** argv) {
   // ---- device graph: identity (-s 0) or renumbered with sentinels (-s 1, 2) ----
   // pos[j] = work-item / device node of real node j
   const int rpw = W - 1;
-  const bool sgeo = smode == 1 || smode == 2;               // renumbered graph with sentinel lanes
+  const bool sgeo = smode == 1 || smode == 2 || smode >= 4; // renumbered graph with sentinel lanes
+  const bool shadow = smode == 2 || smode >= 4;              // shadow sentinel kernel
+  const bool hb = smode >= 3;                                  // per-lane ERR / heartbeat buffer
   const int warps = sgeo ? (n + rpw - 1) / rpw : 0;
   const int P = sgeo ? ((warps * W + R - 1) / R * R) : n;  // work-items launched
   const int nwarps = sgeo ? P / W : 0;                     // incl. padding warps
@@ -232,7 +248,7 @@ int main(int argc, char** argv) {
     if (smode == 1) {                                     // fixed: always the same path
       exp_mask[w] = 0;
       for (int k = 0; k < Ds; ++k) exp_written[w][k] = 1;
-    } else if (smode == 2 && !F.empty()) {                // shadow: what the real lanes do
+    } else if (shadow && !F.empty()) {                    // shadow: what the real lanes do
       exp_mask[w] = 0;
       for (int k = 0; k < L; ++k)
         for (int j : F)
@@ -269,7 +285,8 @@ int main(int argc, char** argv) {
   vis_m   = CL_CHECK2(clCreateBuffer(context, CL_MEM_READ_WRITE, NT, NULL, &_err));
   cost_m  = CL_CHECK2(clCreateBuffer(context, CL_MEM_READ_WRITE, NT * sizeof(int), NULL, &_err));
 
-  const char* kfile = smode == 2 ? SHADOW_KERNEL_FILE : smode == 3 ? MCHK_KERNEL_FILE : KERNEL_FILE;
+  const char* kfile = smode == 2 ? SHADOW_KERNEL_FILE : smode == 3 ? MCHK_KERNEL_FILE
+                    : smode == 4 ? SHB_KERNEL_FILE : smode == 5 ? SHM_KERNEL_FILE : KERNEL_FILE;
   if (0 != read_kernel_file(kfile, &kernel_bin, &kernel_size)) {
     cleanup();
     output_crash_json("read_kernel_file", -1, "Failed to load kernel file");
@@ -278,7 +295,9 @@ int main(int argc, char** argv) {
   program = CL_CHECK2(clCreateProgramWithSource(context, 1, (const char**)&kernel_bin, &kernel_size, &_err));
   CL_CHECK(clBuildProgram(program, 1, &device_id, NULL, NULL, NULL));
   kernel = CL_CHECK2(clCreateKernel(program, smode == 2 ? SHADOW_KERNEL_NAME
-                                              : smode == 3 ? MCHK_KERNEL_NAME : KERNEL_NAME, &_err));
+                                              : smode == 3 ? MCHK_KERNEL_NAME
+                                              : smode == 4 ? SHB_KERNEL_NAME
+                                              : smode == 5 ? SHM_KERNEL_NAME : KERNEL_NAME, &_err));
 
   CL_CHECK(clSetKernelArg(kernel, 0, sizeof(cl_mem), &nodes_m));
   CL_CHECK(clSetKernelArg(kernel, 1, sizeof(cl_mem), &edges_m));
@@ -287,13 +306,13 @@ int main(int argc, char** argv) {
   CL_CHECK(clSetKernelArg(kernel, 4, sizeof(cl_mem), &vis_m));
   CL_CHECK(clSetKernelArg(kernel, 5, sizeof(cl_mem), &cost_m));
   CL_CHECK(clSetKernelArg(kernel, 6, sizeof(int), &P));
-  if (smode == 2) CL_CHECK(clSetKernelArg(kernel, 7, sizeof(int), &W));
-  // -s 3: per-lane error flags, initialised to a value the kernel never writes
+  if (shadow) CL_CHECK(clSetKernelArg(kernel, 7, sizeof(int), &W));
+  // -s 3, 4: per-lane error flags / heartbeat, initialised to a value the kernel never writes
   const int32_t ERR_UNWRITTEN = 0x7fc0dead;
-  std::vector<int32_t> h_err(smode == 3 ? P : 0, ERR_UNWRITTEN);
-  if (smode == 3) {
+  std::vector<int32_t> h_err(hb ? P : 0, ERR_UNWRITTEN);
+  if (hb) {
     err_m = CL_CHECK2(clCreateBuffer(context, CL_MEM_READ_WRITE, P * sizeof(int32_t), NULL, &_err));
-    CL_CHECK(clSetKernelArg(kernel, 7, sizeof(cl_mem), &err_m));
+    CL_CHECK(clSetKernelArg(kernel, smode >= 4 ? 8 : 7, sizeof(cl_mem), &err_m));
   }
 
   commandQueue = CL_CHECK2(clCreateCommandQueue(context, device_id, 0, &_err));
@@ -303,7 +322,7 @@ int main(int argc, char** argv) {
   CL_CHECK(clEnqueueWriteBuffer(commandQueue, upd_m, CL_TRUE, 0, NT, dst.upd.data(), 0, NULL, NULL));
   CL_CHECK(clEnqueueWriteBuffer(commandQueue, vis_m, CL_TRUE, 0, NT, dst.vis.data(), 0, NULL, NULL));
   CL_CHECK(clEnqueueWriteBuffer(commandQueue, cost_m, CL_TRUE, 0, NT * sizeof(int), dst.cost.data(), 0, NULL, NULL));
-  if (smode == 3)
+  if (hb)
     CL_CHECK(clEnqueueWriteBuffer(commandQueue, err_m, CL_TRUE, 0, P * sizeof(int32_t), h_err.data(), 0, NULL, NULL));
 
   size_t gsz = P, lsz = 1;
@@ -316,7 +335,7 @@ int main(int argc, char** argv) {
   CL_CHECK(clEnqueueReadBuffer(commandQueue, upd_m, CL_TRUE, 0, NT, out.upd.data(), 0, NULL, NULL));
   CL_CHECK(clEnqueueReadBuffer(commandQueue, vis_m, CL_TRUE, 0, NT, out.vis.data(), 0, NULL, NULL));
   CL_CHECK(clEnqueueReadBuffer(commandQueue, cost_m, CL_TRUE, 0, NT * sizeof(int), out.cost.data(), 0, NULL, NULL));
-  if (smode == 3)
+  if (hb)
     CL_CHECK(clEnqueueReadBuffer(commandQueue, err_m, CL_TRUE, 0, P * sizeof(int32_t), h_err.data(), 0, NULL, NULL));
   cleanup();
 
@@ -350,11 +369,23 @@ int main(int argc, char** argv) {
         }
       }
     }
-    const bool alarm = bad_value + missing + bad_mask > 0;
+    bool alarm = bad_value + missing + bad_mask > 0;
+    std::string hbj;
+    if (smode >= 4) {                                     // heartbeat (+ expected-mask flag, -s 5)
+      int unwritten = 0, flagged = 0, other = 0;
+      for (int32_t e : h_err) {
+        if (e == 0) continue;
+        if (e == ERR_UNWRITTEN) ++unwritten; else if (e == 1 && smode == 5) ++flagged; else ++other;
+      }
+      alarm = alarm || unwritten + flagged + other > 0;
+      hbj = "  \"heartbeat\": {\"slots\": " + std::to_string(P) + ", \"unwritten\": " + std::to_string(unwritten)
+          + ", \"flagged\": " + std::to_string(flagged) + ", \"other\": " + std::to_string(other) + "},\n";
+    }
     extra = std::string("  \"sentinel_alarm\": ") + (alarm ? "true" : "false") + ",\n"
           + "  \"sentinel\": {\"mode\": " + std::to_string(smode) + ", \"degree\": " + std::to_string(Ds)
           + ", \"slots\": " + std::to_string(nwarps) + ", \"bad_value\": " + std::to_string(bad_value)
-          + ", \"missing\": " + std::to_string(missing) + ", \"bad_tmask\": " + std::to_string(bad_mask) + "},\n";
+          + ", \"missing\": " + std::to_string(missing) + ", \"bad_tmask\": " + std::to_string(bad_mask) + "},\n"
+          + hbj;
   }
 
   auto pack = [n](const State& s, const std::vector<int>& at) {

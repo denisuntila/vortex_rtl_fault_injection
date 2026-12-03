@@ -1,0 +1,17 @@
+# Sotto-strati di execute (BFS, campagna sul chip): sostituiscono lo strato
+# "execute" di strata_spec.tsv (stessi bit in totale: la somma dei pesi deve
+# essere quella di execute, 24,84% del ruler). Ordine di PRIORITA': ogni strato
+# prende i bit dei pattern MENO quelli gia' presi sopra.
+# runs per kernel (allocazione a priori: piu' run dove sgemm e BFS hanno dato
+# SDC: CSR, LSU, ALU intera, warp control, dispatch); K basso dove il blocco e'
+# piccolo o molto vulnerabile.
+# name	runs	K	patterns
+ex_csr	300	1	**/g_cores[*]/core/execute/sfu_unit/csr_unit
+ex_wctl	150	1	**/g_cores[*]/core/execute/sfu_unit/wctl_unit
+ex_alu_int	300	3	**/g_cores[*]/core/execute/alu_unit/g_blocks[*]/alu_int
+ex_lsu_slice	350	3	**/g_cores[*]/core/execute/lsu_unit/g_blocks[*]/lsu_slice
+ex_disp_gath	200	5	**/g_cores[*]/core/execute/*_unit/dispatch_unit,**/g_cores[*]/core/execute/*_unit/gather_unit
+ex_pe_switch	150	5	**/g_cores[*]/core/execute/*_unit/pe_switch,**/g_cores[*]/core/execute/*_unit/g_blocks[*]/pe_switch
+ex_muldiv	75	5	**/g_cores[*]/core/execute/alu_unit/g_blocks[*]/muldiv_unit
+ex_fpu	50	5	**/g_cores[*]/core/execute/fpu_unit
+ex_rest	25	5	**/g_cores[*]/core/execute

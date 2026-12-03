@@ -351,6 +351,22 @@ def insert_input_check(conn: sqlite3.Connection, run_id: int, result: Dict[str, 
          inp.get("reloads"), inp.get("bad_after")))
 
 
+def insert_heartbeat(conn: sqlite3.Connection, run_id: int, result: Dict[str, Any]) -> None:
+    """ocl_bfs -s 4, 5 only: per-lane heartbeat (every lane writes ERR[tid] = 0 at
+    the end of the kernel). Own table, created on first use (databases of runs
+    without it are never modified)."""
+    h = result.get("heartbeat")
+    if not isinstance(h, dict):
+        return
+    conn.execute("CREATE TABLE IF NOT EXISTS Heartbeat(run_id INTEGER PRIMARY KEY, "
+                 "slots INT, unwritten INT, other INT, flagged INT)")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(Heartbeat)")]
+    if "flagged" not in cols:                       # table created before -s 5
+        conn.execute("ALTER TABLE Heartbeat ADD COLUMN flagged INT")
+    conn.execute("INSERT INTO Heartbeat (run_id, slots, unwritten, other, flagged) VALUES (?, ?, ?, ?, ?)",
+                 (run_id, h.get("slots"), h.get("unwritten"), h.get("other"), h.get("flagged")))
+
+
 def insert_divergence(conn: sqlite3.Connection, run_id: int, result: Dict[str, Any]) -> None:
     """ocl_sentinel -D 1|2|3 only: divergent kernel. Own table, created on first
     use (databases of runs without -D are never modified)."""
@@ -439,6 +455,7 @@ def main():
     insert_sentinel(conn, run_id, result)
     insert_input_check(conn, run_id, result)
     insert_divergence(conn, run_id, result)
+    insert_heartbeat(conn, run_id, result)
 
     conn.commit()
     conn.close()

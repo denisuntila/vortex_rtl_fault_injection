@@ -65,6 +65,10 @@ KERNELS = {
     # BFS_1 with device-only control-flow checks (ballot vs tmask, per-lane
     # progress), no sentinel, 256 work-items                     golden 142312
     "bfs_mc": ("./ocl_bfs -s 3", 142212),
+    # shadow sentinel + per-lane heartbeat (ERR[tid] = 0 at the end), BFS_1_shb golden 136354
+    "bfs_shb": ("./ocl_bfs -s 4", 136254),
+    # as bfs_shb + expected-mask check (computed, not read) at entry and end, BFS_1_shm golden 161094
+    "bfs_shm": ("./ocl_bfs -s 5", 160994),
 }
 ENV_COMMON = ('LD_LIBRARY_PATH=/root/tools/pocl/lib:/workspace/build/runtime:/root/tools/llvm-vortex/lib: '
               'POCL_VORTEX_XLEN=32 LLVM_PREFIX=/root/tools/llvm-vortex '
